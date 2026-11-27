@@ -31,6 +31,7 @@ export interface GameScoreRecord {
   gameName: string;
   winnerGroupId: string;
   winnerGroupName: string;
+  points?: number; // Custom points (defaults to 1, or parsed from e.g. "Sack Race +3")
   timestamp: number;
 }
 

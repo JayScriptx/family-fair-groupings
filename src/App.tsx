@@ -83,7 +83,12 @@ export function App() {
 
   // Confirmation Modals for Recording Win & Deleting Game
   const [showWinConfirmModal, setShowWinConfirmModal] = useState<boolean>(false);
-  const [pendingWinData, setPendingWinData] = useState<{ gameName: string; winnerGroupId: string; winnerGroupName: string } | null>(null);
+  const [pendingWinData, setPendingWinData] = useState<{
+    gameName: string;
+    winnerGroupId: string;
+    winnerGroupName: string;
+    points: number;
+  } | null>(null);
   const [gameToDelete, setGameToDelete] = useState<GameScoreRecord | null>(null);
 
   // Flag to prevent echo loops when remote updates arrive
@@ -359,7 +364,7 @@ export function App() {
     updateAndSync(nextFamilies, numGroups, updatedAssignments);
   };
 
-  // Prepare Record a Game Winner (opens confirmation modal)
+  // Prepare Record a Game Winner (parses points like "Sack Race +3" -> 3 points)
   const handleRecordWinSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!gameInputName.trim()) return;
@@ -367,10 +372,21 @@ export function App() {
     const winnerGroup = assignments.find((g) => g.groupId === targetGroupId);
     if (!winnerGroup) return;
 
+    // Detect if game name ends with +X (e.g. "Sack Race +3", "Tug of War +5", "Relay+2")
+    const match = gameInputName.trim().match(/(.*?)(?:\s*\+(\d+))$/);
+    let cleanGameName = gameInputName.trim();
+    let points = 1;
+
+    if (match) {
+      cleanGameName = match[1].trim() || gameInputName.trim();
+      points = parseInt(match[2], 10) || 1;
+    }
+
     setPendingWinData({
-      gameName: gameInputName.trim(),
+      gameName: cleanGameName,
       winnerGroupId: winnerGroup.groupId,
       winnerGroupName: winnerGroup.groupName,
+      points,
     });
     setShowWinConfirmModal(true);
   };
@@ -385,6 +401,7 @@ export function App() {
       gameName: pendingWinData.gameName,
       winnerGroupId: pendingWinData.winnerGroupId,
       winnerGroupName: pendingWinData.winnerGroupName,
+      points: pendingWinData.points,
       timestamp: Date.now(),
     };
 
@@ -420,14 +437,24 @@ export function App() {
     }
   };
 
-  // Compute total wins per group
+  // Compute total points per group (sum of game points, default 1 point each)
+  const groupPointsMap = games.reduce((acc, g) => {
+    const pts = typeof g.points === 'number' && !isNaN(g.points) ? g.points : 1;
+    acc[g.winnerGroupId] = (acc[g.winnerGroupId] || 0) + pts;
+    return acc;
+  }, {} as Record<string, number>);
+
+  // Compute total wins count per group
   const groupWinsMap = games.reduce((acc, g) => {
     acc[g.winnerGroupId] = (acc[g.winnerGroupId] || 0) + 1;
     return acc;
   }, {} as Record<string, number>);
 
-  // Sorted group standings (Champion, 1st Runner Up, 2nd Runner Up...)
+  // Sorted group standings (Champion, 1st Runner Up, 2nd Runner Up...) by Points first, then total wins
   const rankedGroups = [...assignments].sort((a, b) => {
+    const ptsA = groupPointsMap[a.groupId] || 0;
+    const ptsB = groupPointsMap[b.groupId] || 0;
+    if (ptsB !== ptsA) return ptsB - ptsA;
     const winsA = groupWinsMap[a.groupId] || 0;
     const winsB = groupWinsMap[b.groupId] || 0;
     if (winsB !== winsA) return winsB - winsA;
@@ -823,6 +850,7 @@ export function App() {
             {/* Groups Display Grid */}
             <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
               {assignments.map((group) => {
+                const points = groupPointsMap[group.groupId] || 0;
                 const wins = groupWinsMap[group.groupId] || 0;
                 return (
                   <div
@@ -845,10 +873,10 @@ export function App() {
                           <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-black ${group.colorConfig.badgeClass}`}>
                             {group.totalMembers} Members
                           </span>
-                          {wins > 0 && (
+                          {points > 0 && (
                             <div className="mt-0.5 flex items-center justify-end gap-1 text-[11px] font-bold text-amber-600 dark:text-amber-400">
                               <Trophy className="h-3 w-3" />
-                              {wins} {wins === 1 ? 'Win' : 'Wins'}
+                              {points} {points === 1 ? 'pt' : 'pts'} ({wins} {wins === 1 ? 'win' : 'wins'})
                             </div>
                           )}
                         </div>
@@ -957,15 +985,20 @@ export function App() {
             {/* Quick Record Winner Form */}
             <form onSubmit={handleRecordWinSubmit} className="flex flex-col sm:flex-row items-stretch sm:items-end gap-2.5 mb-5 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800">
               <div className="flex-1">
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Game Name
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                    Game Name
+                  </label>
+                  <span className="text-[10px] text-amber-600 dark:text-amber-400 font-semibold">
+                    Tip: type "+3" for 3 points (e.g. Sack Race +3)
+                  </span>
+                </div>
                 <input
                   type="text"
                   required
                   value={gameInputName}
                   onChange={(e) => setGameInputName(e.target.value)}
-                  placeholder="e.g. Sack Race, Tug of War, Relay"
+                  placeholder="e.g. Sack Race, or Sack Race +3 for 3 points"
                   className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                 />
               </div>
@@ -1008,8 +1041,9 @@ export function App() {
               {/* Podium Display (Champion, 1st, 2nd) */}
               <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
                 {rankedGroups.map((grp, rankIdx) => {
+                  const points = groupPointsMap[grp.groupId] || 0;
                   const wins = groupWinsMap[grp.groupId] || 0;
-                  const isChampion = rankIdx === 0 && wins > 0;
+                  const isChampion = rankIdx === 0 && points > 0;
                   const isSecond = rankIdx === 1;
                   const isThird = rankIdx === 2;
 
@@ -1061,10 +1095,10 @@ export function App() {
 
                       <div className="mt-3 pt-2.5 border-t border-black/10 dark:border-white/10 flex items-center justify-between">
                         <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
-                          Total Wins:
+                          {wins} {wins === 1 ? 'game won' : 'games won'}:
                         </span>
                         <div className="text-xl font-black text-slate-900 dark:text-white">
-                          {wins} {wins === 1 ? 'Win' : 'Wins'}
+                          {points} {points === 1 ? 'Point' : 'Points'}
                         </div>
                       </div>
                     </div>
@@ -1096,6 +1130,9 @@ export function App() {
                         <span className="font-black text-amber-600 dark:text-amber-400 flex items-center gap-1 text-[11px]">
                           <Trophy className="h-3 w-3" />
                           {g.winnerGroupName}
+                          <span className="ml-1 rounded-full bg-amber-100 dark:bg-amber-950/60 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-800 dark:text-amber-300">
+                            +{typeof g.points === 'number' && !isNaN(g.points) ? g.points : 1} {g.points === 1 ? 'pt' : 'pts'}
+                          </span>
                         </span>
 
                         <button
@@ -1179,10 +1216,10 @@ export function App() {
               Confirm Game Winner?
             </h3>
             <p className="mt-2 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-              Record <strong>{pendingWinData.winnerGroupName}</strong> as the winner of <strong>{pendingWinData.gameName}</strong>?
+              Record <strong>{pendingWinData.winnerGroupName}</strong> as the winner of <strong>{pendingWinData.gameName}</strong> (<strong>+{pendingWinData.points} {pendingWinData.points === 1 ? 'Point' : 'Points'}</strong>)?
             </p>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-500">
-              This will update the tournament leaderboard standings across all devices.
+              This will award +{pendingWinData.points} {pendingWinData.points === 1 ? 'point' : 'points'} to {pendingWinData.winnerGroupName} and update the tournament standings across all devices.
             </p>
 
             <div className="mt-5 flex justify-end gap-2">
@@ -1224,7 +1261,7 @@ export function App() {
               Are you sure you want to remove <strong>Game #{gameToDelete.gameNumber}: {gameToDelete.gameName}</strong> (Won by {gameToDelete.winnerGroupName})?
             </p>
             <p className="mt-1 text-xs text-rose-600 dark:text-rose-400 font-semibold">
-              This will deduct 1 win from {gameToDelete.winnerGroupName} and recalculate the standings.
+              This will deduct {typeof gameToDelete.points === 'number' && !isNaN(gameToDelete.points) ? gameToDelete.points : 1} {gameToDelete.points === 1 ? 'point' : 'points'} from {gameToDelete.winnerGroupName} and recalculate the standings.
             </p>
 
             <div className="mt-5 flex justify-end gap-2">
