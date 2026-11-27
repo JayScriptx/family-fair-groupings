@@ -82,7 +82,7 @@ export function App() {
   const [dbUrl, setDbUrl] = useState<string>('');
   const [dbKey, setDbKey] = useState<string>('');
   const [isCloudConnected, setIsCloudConnected] = useState<boolean>(false);
-  const [, setSyncStatus] = useState<'idle' | 'syncing' | 'saved' | 'error'>('idle');
+  const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'saved' | 'error'>('idle');
   const isRemoteUpdatingRef = useRef<boolean>(false);
 
   const [darkMode, setDarkMode] = useState<boolean>(() => {
@@ -1035,13 +1035,26 @@ export function App() {
                 />
               </div>
 
-              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3 text-[11px] text-slate-600 dark:text-slate-400 space-y-1">
-                <p className="font-bold text-slate-800 dark:text-slate-200">
-                  SQL Table Setup:
-                </p>
-                <p>
-                  Create a table named <code className="bg-slate-200 dark:bg-slate-700 px-1 rounded">family_fair_events</code> in Supabase SQL editor. (See <code>supabase_schema.sql</code> in repo).
-                </p>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  Status:
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                    syncStatus === 'syncing'
+                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                      : syncStatus === 'saved'
+                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                      : syncStatus === 'error'
+                      ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                      : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                  }`}
+                >
+                  {syncStatus === 'syncing' && 'Saving to Cloud...'}
+                  {syncStatus === 'saved' && 'Synced to Cloud'}
+                  {syncStatus === 'error' && 'Sync Error (Check Table / RLS)'}
+                  {syncStatus === 'idle' && (isCloudConnected ? 'Connected' : 'Local Only')}
+                </span>
               </div>
 
               <div className="mt-5 flex justify-end gap-2">
