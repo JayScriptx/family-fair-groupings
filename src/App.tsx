@@ -23,13 +23,12 @@ import {
 import type { FamilyItem, GameScoreRecord, GroupAssignment, SimpleEventData } from './types';
 import { DEFAULT_COLOR_GROUPS, partitionFamiliesFairly } from './utils/fairBalancer';
 import {
+  broadcastEventState,
   fetchEventFromSupabase,
-  loadSupabaseConfig,
   pushEventToSupabase,
   subscribeToSupabaseChanges,
 } from './utils/supabase';
 
-const STORAGE_KEY = 'family_fair_event_roster_2026_v5';
 const THEME_KEY = 'family_fair_theme_v5';
 
 export const OFFICIAL_EVENT_FAMILIES: FamilyItem[] = [
@@ -72,7 +71,7 @@ export function App() {
   const [isFinalized, setIsFinalized] = useState<boolean>(false);
   const [showConfirmModal, setShowConfirmModal] = useState<boolean>(false);
 
-  // Late add family directly into a specific group (when list is finalized)
+  // Late add family directly into a specific group
   const [showLateAddForm, setShowLateAddForm] = useState<boolean>(false);
   const [lateFamilyName, setLateFamilyName] = useState<string>('');
   const [lateFamilyCount, setLateFamilyCount] = useState<number>(3);
@@ -82,8 +81,9 @@ export function App() {
   const [gameInputName, setGameInputName] = useState('Sack Race');
   const [selectedWinnerId, setSelectedWinnerId] = useState<string>('');
 
-  // Supabase background automatic sync state
-  const isRemoteUpdatingRef = useRef<boolean>(false);
+  // Flag to prevent echo loops when remote updates arrive
+  const isIncomingRemoteUpdate = useRef<boolean>(false);
+  const hasInitialized = useRef<boolean>(false);
 
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     try {
@@ -110,109 +110,94 @@ export function App() {
     }
   }, [darkMode]);
 
-  // Initial Load: check Supabase Cloud first, fallback to LocalStorage/Defaults
+  // Apply incoming state from Supabase Cloud
+  const applyRemoteState = (data: SimpleEventData) => {
+    isIncomingRemoteUpdate.current = true;
+    if (data.eventName !== undefined) setEventName(data.eventName);
+    if (Array.isArray(data.families) && data.families.length > 0) {
+      setFamilies(data.families);
+    }
+    if (data.numGroups !== undefined) setNumGroups(data.numGroups);
+    if (Array.isArray(data.assignments) && data.assignments.length > 0) {
+      setAssignments(data.assignments);
+    }
+    if (Array.isArray(data.games)) setGames(data.games);
+    if (data.isFinalized !== undefined) setIsFinalized(data.isFinalized);
+
+    setTimeout(() => {
+      isIncomingRemoteUpdate.current = false;
+    }, 400);
+  };
+
+  // Push state to Supabase database & broadcast to other devices
+  const syncStateToCloud = (state: SimpleEventData) => {
+    if (isIncomingRemoteUpdate.current) return;
+    pushEventToSupabase(state).catch(() => {});
+    broadcastEventState(state);
+  };
+
+  // 1. Initial Load: Fetch from Supabase Cloud first
   useEffect(() => {
-    let unsubscribe: (() => void) | null = null;
-
-    async function initData() {
-      const config = loadSupabaseConfig();
-      if (config.url && config.anonKey) {
-        try {
-          const remote = await fetchEventFromSupabase();
-          if (remote && Array.isArray(remote.families) && remote.families.length > 0) {
-            isRemoteUpdatingRef.current = true;
-            setEventName(remote.eventName || 'Family Fair Games 2026');
-            setFamilies(remote.families);
-            setNumGroups(remote.numGroups || 3);
-            setAssignments(remote.assignments || []);
-            setGames(remote.games || []);
-            setIsFinalized(Boolean(remote.isFinalized));
-            setTimeout(() => {
-              isRemoteUpdatingRef.current = false;
-            }, 500);
-
-            // Realtime background listener
-            unsubscribe = subscribeToSupabaseChanges((updated) => {
-              isRemoteUpdatingRef.current = true;
-              if (updated.eventName) setEventName(updated.eventName);
-              if (Array.isArray(updated.families)) setFamilies(updated.families);
-              if (updated.numGroups) setNumGroups(updated.numGroups);
-              if (Array.isArray(updated.assignments)) setAssignments(updated.assignments);
-              if (Array.isArray(updated.games)) setGames(updated.games);
-              if (typeof updated.isFinalized === 'boolean') setIsFinalized(updated.isFinalized);
-              setTimeout(() => {
-                isRemoteUpdatingRef.current = false;
-              }, 500);
-            });
-            return;
-          }
-        } catch {
-          // continue to fallback
-        }
-      }
-
-      // Fallback: LocalStorage or Default 26 families
+    async function init() {
       try {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (parsed.eventName) setEventName(parsed.eventName);
-          if (Array.isArray(parsed.families) && parsed.families.length > 0) {
-            setFamilies(parsed.families);
-          } else {
-            setFamilies(OFFICIAL_EVENT_FAMILIES);
-          }
-          if (parsed.numGroups) setNumGroups(parsed.numGroups);
-          if (Array.isArray(parsed.assignments) && parsed.assignments.length > 0) {
-            setAssignments(parsed.assignments);
-          } else {
-            setAssignments(partitionFamiliesFairly(OFFICIAL_EVENT_FAMILIES, parsed.numGroups || 3, false));
-          }
-          if (Array.isArray(parsed.games)) setGames(parsed.games);
-          if (typeof parsed.isFinalized === 'boolean') setIsFinalized(parsed.isFinalized);
+        const remote = await fetchEventFromSupabase();
+        if (remote && Array.isArray(remote.families) && remote.families.length > 0) {
+          applyRemoteState(remote);
         } else {
+          // If database is currently empty, seed it with the 26 preloaded families!
+          const defaultGroups = partitionFamiliesFairly(OFFICIAL_EVENT_FAMILIES, 3, false);
+          const initialPayload: SimpleEventData = {
+            eventName: 'Family Fair Games 2026',
+            families: OFFICIAL_EVENT_FAMILIES,
+            numGroups: 3,
+            assignments: defaultGroups,
+            games: [],
+            isFinalized: false,
+          };
           setFamilies(OFFICIAL_EVENT_FAMILIES);
-          setAssignments(partitionFamiliesFairly(OFFICIAL_EVENT_FAMILIES, 3, false));
+          setAssignments(defaultGroups);
+          syncStateToCloud(initialPayload);
         }
       } catch {
+        const defaultGroups = partitionFamiliesFairly(OFFICIAL_EVENT_FAMILIES, 3, false);
         setFamilies(OFFICIAL_EVENT_FAMILIES);
-        setAssignments(partitionFamiliesFairly(OFFICIAL_EVENT_FAMILIES, 3, false));
+        setAssignments(defaultGroups);
+      } finally {
+        hasInitialized.current = true;
       }
     }
 
-    initData();
+    init();
+
+    // 2. Realtime listener: Listen for any changes made by other devices
+    const unsubscribe = subscribeToSupabaseChanges((updated) => {
+      applyRemoteState(updated);
+    });
 
     return () => {
-      if (unsubscribe) unsubscribe();
+      unsubscribe();
     };
   }, []);
 
-  // Sync to LocalStorage & silently push to Supabase Cloud on changes
-  useEffect(() => {
-    if (families.length === 0) return;
-
+  // Update groups and sync
+  const updateAndSync = (
+    nextFamilies = families,
+    nextGroups = numGroups,
+    nextAssignments = assignments,
+    nextGames = games,
+    nextFinalized = isFinalized,
+    nextEventName = eventName
+  ) => {
     const payload: SimpleEventData = {
-      eventName,
-      families,
-      numGroups,
-      assignments,
-      games,
-      isFinalized,
+      eventName: nextEventName,
+      families: nextFamilies,
+      numGroups: nextGroups,
+      assignments: nextAssignments,
+      games: nextGames,
+      isFinalized: nextFinalized,
     };
-
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-    } catch {
-      // ignore
-    }
-
-    if (!isRemoteUpdatingRef.current) {
-      const timer = setTimeout(() => {
-        pushEventToSupabase(payload).catch(() => {});
-      }, 300);
-      return () => clearTimeout(timer);
-    }
-  }, [eventName, families, numGroups, assignments, games, isFinalized]);
+    syncStateToCloud(payload);
+  };
 
   // Divide or rebalance groups
   const handleDivideFairly = (fams = families, groups = numGroups, isRebalance = false) => {
@@ -222,6 +207,7 @@ export function App() {
     if (partitioned.length > 0) {
       setSelectedWinnerId(partitioned[0].groupId);
     }
+    updateAndSync(fams, groups, partitioned);
   };
 
   // Add Family in Step 1
@@ -274,9 +260,12 @@ export function App() {
   // Reset to original 26 families list
   const handleResetToDefaultList = () => {
     if (window.confirm('Reset family list to the original 26 families?')) {
+      const defaultGroups = partitionFamiliesFairly(OFFICIAL_EVENT_FAMILIES, numGroups, false);
       setIsFinalized(false);
       setFamilies(OFFICIAL_EVENT_FAMILIES);
-      handleDivideFairly(OFFICIAL_EVENT_FAMILIES, numGroups, false);
+      setAssignments(defaultGroups);
+      setGames([]);
+      updateAndSync(OFFICIAL_EVENT_FAMILIES, numGroups, defaultGroups, [], false);
     }
   };
 
@@ -284,24 +273,25 @@ export function App() {
   const handleConfirmFinalize = () => {
     setIsFinalized(true);
     setShowConfirmModal(false);
-    setActiveTab('step2'); // Show finalized groups
+    setActiveTab('step2');
+    updateAndSync(families, numGroups, assignments, games, true);
   };
 
-  // Unlock if needed
+  // Unlock list
   const handleUnlockList = () => {
     if (window.confirm('Unlock the list? This allows editing families and re-balancing groups again.')) {
       setIsFinalized(false);
+      updateAndSync(families, numGroups, assignments, games, false);
     }
   };
 
-  // 1. MANUAL GROUP CHANGE: Move an existing family to a different group (works even when finalized!)
+  // Move an existing family to a different group (syncs across all devices)
   const handleMoveFamilyToGroup = (familyId: string, targetGroupId: string) => {
     const updatedAssignments = assignments.map((g) => ({
       ...g,
       families: g.families.filter((f) => f.familyId !== familyId),
     }));
 
-    // Find the family object from current assignments
     let movedFamily: { familyId: string; familyName: string; count: number } | null = null;
     for (const g of assignments) {
       const match = g.families.find((f) => f.familyId === familyId);
@@ -313,21 +303,20 @@ export function App() {
 
     if (!movedFamily) return;
 
-    // Add to target group
     const targetGroup = updatedAssignments.find((g) => g.groupId === targetGroupId);
     if (targetGroup) {
       targetGroup.families.push(movedFamily);
     }
 
-    // Recalculate totals
     for (const g of updatedAssignments) {
       g.totalMembers = g.families.reduce((sum, f) => sum + f.count, 0);
     }
 
     setAssignments(updatedAssignments);
+    updateAndSync(families, numGroups, updatedAssignments);
   };
 
-  // 1b. MANUAL ADD FAMILY DIRECTLY TO GROUP (works even when list is finalized!)
+  // Add Family Directly to a Group
   const handleAddFamilyDirectlyToGroup = (e: React.FormEvent) => {
     e.preventDefault();
     if (!lateFamilyName.trim() || lateFamilyCount <= 0) return;
@@ -340,10 +329,9 @@ export function App() {
       count: Number(lateFamilyCount),
     };
 
-    // Update global families
-    setFamilies([...families, newFamily]);
+    const nextFamilies = [...families, newFamily];
+    setFamilies(nextFamilies);
 
-    // Add directly to the selected color group
     const updatedAssignments = assignments.map((g) => {
       if (g.groupId === targetGroupId) {
         const nextFams = [
@@ -363,9 +351,10 @@ export function App() {
     setLateFamilyName('');
     setLateFamilyCount(3);
     setShowLateAddForm(false);
+    updateAndSync(nextFamilies, numGroups, updatedAssignments);
   };
 
-  // Record a Game Winner
+  // Record a Game Winner (syncs across all devices)
   const handleRecordWin = (e: React.FormEvent) => {
     e.preventDefault();
     if (!gameInputName.trim()) return;
@@ -382,13 +371,16 @@ export function App() {
       timestamp: Date.now(),
     };
 
-    setGames([newGameRecord, ...games]);
+    const nextGames = [newGameRecord, ...games];
+    setGames(nextGames);
+    updateAndSync(families, numGroups, assignments, nextGames);
   };
 
-  // Reset or clear scores
+  // Reset scores (syncs across all devices)
   const handleResetScores = () => {
     if (window.confirm('Reset all recorded game scores?')) {
       setGames([]);
+      updateAndSync(families, numGroups, assignments, []);
     }
   };
 
@@ -420,7 +412,10 @@ export function App() {
                 <input
                   type="text"
                   value={eventName}
-                  onChange={(e) => setEventName(e.target.value)}
+                  onChange={(e) => {
+                    setEventName(e.target.value);
+                    updateAndSync(families, numGroups, assignments, games, isFinalized, e.target.value);
+                  }}
                   className="text-base sm:text-lg font-black text-slate-900 bg-transparent border-b border-transparent hover:border-slate-300 focus:border-amber-500 focus:outline-none dark:text-white truncate max-w-full"
                 />
                 {isFinalized && (
@@ -565,7 +560,7 @@ export function App() {
               </div>
             </div>
 
-            {/* Add Family Inline Form (hidden when locked) */}
+            {/* Add Family Inline Form */}
             {!isFinalized && (
               <form onSubmit={handleAddFamily} className="flex flex-col sm:flex-row gap-2 mb-4">
                 <input
@@ -678,7 +673,7 @@ export function App() {
                 </h2>
               </div>
 
-              {/* Toolbar Controls (Responsive Wrap for Mobile) */}
+              {/* Toolbar Controls */}
               <div className="flex items-center gap-2 flex-wrap">
                 {!isFinalized ? (
                   <>
@@ -709,7 +704,6 @@ export function App() {
                     </button>
                   </>
                 ) : (
-                  /* 1. LATE ADD FAMILY BUTTON WHEN FINALIZED */
                   <button
                     type="button"
                     onClick={() => setShowLateAddForm(!showLateAddForm)}
@@ -722,7 +716,7 @@ export function App() {
               </div>
             </div>
 
-            {/* 1b. LATE ADD FAMILY INLINE FORM */}
+            {/* Late Add Family Form */}
             {isFinalized && showLateAddForm && (
               <form
                 onSubmit={handleAddFamilyDirectlyToGroup}
@@ -731,7 +725,7 @@ export function App() {
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-emerald-900 dark:text-emerald-300 flex items-center gap-1">
                     <UserPlus className="h-3.5 w-3.5" />
-                    Manually Add New Family to a Specific Group:
+                    Add Family to a Specific Group:
                   </span>
                   <button
                     type="button"
@@ -748,7 +742,7 @@ export function App() {
                     required
                     value={lateFamilyName}
                     onChange={(e) => setLateFamilyName(e.target.value)}
-                    placeholder="New Family Name (e.g. Lopez Family)"
+                    placeholder="Family Name (e.g. Lopez Family)"
                     className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                   />
                   <div className="flex items-center gap-1.5">
@@ -812,7 +806,7 @@ export function App() {
                         </div>
 
                         <div className="text-right">
-                          <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-black ${group.colorConfig.badgeClass}`}>
+                          <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-black ${group.colorConfig.badgeClass}`}>
                             {group.totalMembers} Members
                           </span>
                           {wins > 0 && (
@@ -838,7 +832,7 @@ export function App() {
                               {f.count}
                             </span>
 
-                            {/* 1. MANUAL MOVE FAMILY DROPDOWN (Works even after finalization!) */}
+                            {/* Move Family Dropdown */}
                             <div className="relative shrink-0 flex items-center gap-0.5">
                               <select
                                 title={`Move ${f.familyName} to another group`}
@@ -876,7 +870,7 @@ export function App() {
               })}
             </div>
 
-            {/* Navigation Bottom Footer - Mobile Stack Friendly */}
+            {/* Navigation Bottom Footer */}
             <div className="mt-6 pt-3 border-t border-slate-100 flex flex-col sm:flex-row gap-2 justify-between dark:border-slate-800">
               <button
                 type="button"
