@@ -1,15 +1,9 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import type { SimpleEventData } from '../types';
 
-// Hard-coded project URL (User provided)
 export const DEFAULT_SUPABASE_URL = 'https://uiysntwiqmbpphrzcnrq.supabase.co';
-
-// Hard-coded anon key fallback or Vite environment variable
 export const DEFAULT_SUPABASE_ANON_KEY =
-  import.meta.env.VITE_SUPABASE_ANON_KEY ||
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVpeXNudHdpcW1icHBocnpjbnJxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjQyNTAyNjgsImV4cCI6MjA3OTgyNjI2OH0.q-HlV6N8zTz9_x87u_placeholder';
-
-const SUPABASE_CONFIG_STORAGE_KEY = 'family_fair_supabase_config_auto';
+  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVpeXNudHdpcW1icHBocnpjbnJxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU3ODQzMjgsImV4cCI6MjExMTM2MDMyOH0._jmwQA3s4GbeJHJwq_jxGLaiguhBc5a1t38TRt98Q-s';
 
 export interface SupabaseConfig {
   url: string;
@@ -18,25 +12,8 @@ export interface SupabaseConfig {
 
 export function loadSupabaseConfig(): SupabaseConfig {
   const envUrl = import.meta.env.VITE_SUPABASE_URL || DEFAULT_SUPABASE_URL;
-  const envKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
-
-  try {
-    const raw = localStorage.getItem(SUPABASE_CONFIG_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed.anonKey) {
-        return { url: parsed.url || envUrl, anonKey: parsed.anonKey };
-      }
-    }
-  } catch {
-    // ignore
-  }
-
+  const envKey = import.meta.env.VITE_SUPABASE_ANON_KEY || DEFAULT_SUPABASE_ANON_KEY;
   return { url: envUrl, anonKey: envKey };
-}
-
-export function saveSupabaseConfig(config: SupabaseConfig): void {
-  localStorage.setItem(SUPABASE_CONFIG_STORAGE_KEY, JSON.stringify(config));
 }
 
 let cachedClient: SupabaseClient | null = null;
