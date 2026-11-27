@@ -81,6 +81,11 @@ export function App() {
   const [gameInputName, setGameInputName] = useState('Sack Race');
   const [selectedWinnerId, setSelectedWinnerId] = useState<string>('');
 
+  // Confirmation Modals for Recording Win & Deleting Game
+  const [showWinConfirmModal, setShowWinConfirmModal] = useState<boolean>(false);
+  const [pendingWinData, setPendingWinData] = useState<{ gameName: string; winnerGroupId: string; winnerGroupName: string } | null>(null);
+  const [gameToDelete, setGameToDelete] = useState<GameScoreRecord | null>(null);
+
   // Flag to prevent echo loops when remote updates arrive
   const isIncomingRemoteUpdate = useRef<boolean>(false);
   const hasInitialized = useRef<boolean>(false);
@@ -354,31 +359,62 @@ export function App() {
     updateAndSync(nextFamilies, numGroups, updatedAssignments);
   };
 
-  // Record a Game Winner (syncs across all devices)
-  const handleRecordWin = (e: React.FormEvent) => {
+  // Prepare Record a Game Winner (opens confirmation modal)
+  const handleRecordWinSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!gameInputName.trim()) return;
     const targetGroupId = selectedWinnerId || (assignments[0] ? assignments[0].groupId : '');
     const winnerGroup = assignments.find((g) => g.groupId === targetGroupId);
     if (!winnerGroup) return;
 
-    const newGameRecord: GameScoreRecord = {
-      id: `game-${Date.now()}`,
-      gameNumber: games.length + 1,
+    setPendingWinData({
       gameName: gameInputName.trim(),
       winnerGroupId: winnerGroup.groupId,
       winnerGroupName: winnerGroup.groupName,
+    });
+    setShowWinConfirmModal(true);
+  };
+
+  // Confirm and save win
+  const handleConfirmWin = () => {
+    if (!pendingWinData) return;
+
+    const newGameRecord: GameScoreRecord = {
+      id: `game-${Date.now()}`,
+      gameNumber: games.length + 1,
+      gameName: pendingWinData.gameName,
+      winnerGroupId: pendingWinData.winnerGroupId,
+      winnerGroupName: pendingWinData.winnerGroupName,
       timestamp: Date.now(),
     };
 
     const nextGames = [newGameRecord, ...games];
     setGames(nextGames);
     updateAndSync(families, numGroups, assignments, nextGames);
+
+    setShowWinConfirmModal(false);
+    setPendingWinData(null);
+  };
+
+  // Delete a specific game from history with confirmation
+  const handleConfirmDeleteGame = () => {
+    if (!gameToDelete) return;
+    const nextGames = games.filter((g) => g.id !== gameToDelete.id);
+    // Renumber remaining games nicely
+    const renumbered = nextGames
+      .slice()
+      .reverse()
+      .map((g, idx) => ({ ...g, gameNumber: idx + 1 }))
+      .reverse();
+
+    setGames(renumbered);
+    updateAndSync(families, numGroups, assignments, renumbered);
+    setGameToDelete(null);
   };
 
   // Reset scores (syncs across all devices)
   const handleResetScores = () => {
-    if (window.confirm('Reset all recorded game scores?')) {
+    if (window.confirm('Reset all recorded game scores? This will delete all game history and standings.')) {
       setGames([]);
       updateAndSync(families, numGroups, assignments, []);
     }
@@ -919,7 +955,7 @@ export function App() {
             </div>
 
             {/* Quick Record Winner Form */}
-            <form onSubmit={handleRecordWin} className="flex flex-col sm:flex-row items-stretch sm:items-end gap-2.5 mb-5 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800">
+            <form onSubmit={handleRecordWinSubmit} className="flex flex-col sm:flex-row items-stretch sm:items-end gap-2.5 mb-5 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800">
               <div className="flex-1">
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                   Game Name
@@ -1037,28 +1073,40 @@ export function App() {
               </div>
             </div>
 
-            {/* Past Game Win Log */}
+            {/* Past Game Win Log with Delete button */}
             {games.length > 0 && (
               <div className="mb-5">
                 <h4 className="text-[11px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider mb-2">
                   Game History ({games.length})
                 </h4>
-                <div className="space-y-1 max-h-48 overflow-y-auto">
+                <div className="space-y-1.5 max-h-56 overflow-y-auto">
                   {games.map((g) => (
                     <div
                       key={g.id}
-                      className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs shadow-2xs dark:border-slate-800 dark:bg-slate-900"
+                      className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs shadow-2xs dark:border-slate-800 dark:bg-slate-900 gap-2"
                     >
-                      <div className="flex items-center gap-1.5 truncate">
-                        <span className="font-bold text-slate-400">#{g.gameNumber}</span>
+                      <div className="flex items-center gap-2 truncate flex-1">
+                        <span className="font-bold text-slate-400 shrink-0">#{g.gameNumber}</span>
                         <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
                           {g.gameName}
                         </span>
                       </div>
-                      <span className="font-black text-amber-600 dark:text-amber-400 flex items-center gap-1 shrink-0 text-[11px]">
-                        <Trophy className="h-3 w-3" />
-                        {g.winnerGroupName}
-                      </span>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="font-black text-amber-600 dark:text-amber-400 flex items-center gap-1 text-[11px]">
+                          <Trophy className="h-3 w-3" />
+                          {g.winnerGroupName}
+                        </span>
+
+                        <button
+                          type="button"
+                          onClick={() => setGameToDelete(g)}
+                          title={`Delete ${g.gameName} record`}
+                          className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 dark:hover:text-rose-400 transition"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -1113,6 +1161,87 @@ export function App() {
               >
                 <CheckCircle className="h-4 w-4" />
                 Yes, Make It Final!
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* RECORD WIN CONFIRMATION MODAL */}
+      {showWinConfirmModal && pendingWinData && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-in fade-in">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+            <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-2xl bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-400">
+              <Trophy className="h-5 w-5" />
+            </div>
+
+            <h3 className="text-base sm:text-lg font-black text-slate-900 dark:text-white">
+              Confirm Game Winner?
+            </h3>
+            <p className="mt-2 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+              Record <strong>{pendingWinData.winnerGroupName}</strong> as the winner of <strong>{pendingWinData.gameName}</strong>?
+            </p>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-500">
+              This will update the tournament leaderboard standings across all devices.
+            </p>
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowWinConfirmModal(false);
+                  setPendingWinData(null);
+                }}
+                className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmWin}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 px-5 py-2 text-xs font-extrabold text-white shadow-md hover:from-amber-600 hover:to-orange-700"
+              >
+                <Trophy className="h-4 w-4" />
+                Yes, Record Win!
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* DELETE GAME HISTORY CONFIRMATION MODAL */}
+      {gameToDelete && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-in fade-in">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+            <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-2xl bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-400">
+              <Trash2 className="h-5 w-5" />
+            </div>
+
+            <h3 className="text-base sm:text-lg font-black text-slate-900 dark:text-white">
+              Delete Game Record?
+            </h3>
+            <p className="mt-2 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+              Are you sure you want to remove <strong>Game #{gameToDelete.gameNumber}: {gameToDelete.gameName}</strong> (Won by {gameToDelete.winnerGroupName})?
+            </p>
+            <p className="mt-1 text-xs text-rose-600 dark:text-rose-400 font-semibold">
+              This will deduct 1 win from {gameToDelete.winnerGroupName} and recalculate the standings.
+            </p>
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setGameToDelete(null)}
+                className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteGame}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-5 py-2 text-xs font-extrabold text-white shadow-md hover:bg-rose-700"
+              >
+                <Trash2 className="h-4 w-4" />
+                Yes, Delete Game
               </button>
             </div>
           </div>
