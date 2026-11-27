@@ -1,10 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
   Award,
   CheckCircle,
+  Cloud,
   Crown,
+  Database,
   Lock,
   Medal,
   Moon,
@@ -16,9 +18,17 @@ import {
   Trophy,
   Unlock,
   Users,
+  X,
 } from 'lucide-react';
-import type { FamilyItem, GameScoreRecord, GroupAssignment } from './types';
+import type { FamilyItem, GameScoreRecord, GroupAssignment, SimpleEventData } from './types';
 import { DEFAULT_COLOR_GROUPS, partitionFamiliesFairly } from './utils/fairBalancer';
+import {
+  fetchEventFromSupabase,
+  loadSupabaseConfig,
+  pushEventToSupabase,
+  saveSupabaseConfig,
+  subscribeToSupabaseChanges,
+} from './utils/supabase';
 
 const STORAGE_KEY = 'family_fair_event_roster_2026_v4';
 const THEME_KEY = 'family_fair_theme_v4';
@@ -67,6 +77,14 @@ export function App() {
   const [gameInputName, setGameInputName] = useState('Sack Race');
   const [selectedWinnerId, setSelectedWinnerId] = useState<string>('');
 
+  // Supabase cloud database sync state
+  const [showDbModal, setShowDbModal] = useState<boolean>(false);
+  const [dbUrl, setDbUrl] = useState<string>('');
+  const [dbKey, setDbKey] = useState<string>('');
+  const [isCloudConnected, setIsCloudConnected] = useState<boolean>(false);
+  const [, setSyncStatus] = useState<'idle' | 'syncing' | 'saved' | 'error'>('idle');
+  const isRemoteUpdatingRef = useRef<boolean>(false);
+
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     try {
       const stored = localStorage.getItem(THEME_KEY);
@@ -92,55 +110,140 @@ export function App() {
     }
   }, [darkMode]);
 
-  // Load from LocalStorage or initialize with the user's 26 families
+  // Load Supabase config on mount
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed.eventName) setEventName(parsed.eventName);
-        if (Array.isArray(parsed.families) && parsed.families.length > 0) {
-          setFamilies(parsed.families);
-        } else {
-          setFamilies(OFFICIAL_EVENT_FAMILIES);
-        }
-        if (parsed.numGroups) setNumGroups(parsed.numGroups);
-        if (Array.isArray(parsed.assignments) && parsed.assignments.length > 0) {
-          setAssignments(parsed.assignments);
-        } else {
-          setAssignments(partitionFamiliesFairly(OFFICIAL_EVENT_FAMILIES, parsed.numGroups || 3, false));
-        }
-        if (Array.isArray(parsed.games)) setGames(parsed.games);
-        if (typeof parsed.isFinalized === 'boolean') setIsFinalized(parsed.isFinalized);
-      } else {
-        setFamilies(OFFICIAL_EVENT_FAMILIES);
-        const initial = partitionFamiliesFairly(OFFICIAL_EVENT_FAMILIES, 3, false);
-        setAssignments(initial);
-      }
-    } catch {
-      setFamilies(OFFICIAL_EVENT_FAMILIES);
-      setAssignments(partitionFamiliesFairly(OFFICIAL_EVENT_FAMILIES, 3, false));
-    }
+    const config = loadSupabaseConfig();
+    setDbUrl(config.url);
+    setDbKey(config.anonKey);
+    setIsCloudConnected(Boolean(config.url && config.anonKey));
   }, []);
 
-  // Save to LocalStorage
+  // Initial Load from Cloud (if configured) or LocalStorage
   useEffect(() => {
+    let unsubscribe: (() => void) | null = null;
+
+    async function initData() {
+      const config = loadSupabaseConfig();
+      if (config.url && config.anonKey) {
+        setSyncStatus('syncing');
+        const remote = await fetchEventFromSupabase();
+        if (remote && Array.isArray(remote.families) && remote.families.length > 0) {
+          isRemoteUpdatingRef.current = true;
+          setEventName(remote.eventName || 'Family Fair Games 2026');
+          setFamilies(remote.families);
+          setNumGroups(remote.numGroups || 3);
+          setAssignments(remote.assignments || []);
+          setGames(remote.games || []);
+          setIsFinalized(Boolean(remote.isFinalized));
+          setSyncStatus('saved');
+          setTimeout(() => {
+            isRemoteUpdatingRef.current = false;
+          }, 500);
+
+          // Subscribe to live multi-device updates
+          unsubscribe = subscribeToSupabaseChanges((updated) => {
+            isRemoteUpdatingRef.current = true;
+            if (updated.eventName) setEventName(updated.eventName);
+            if (Array.isArray(updated.families)) setFamilies(updated.families);
+            if (updated.numGroups) setNumGroups(updated.numGroups);
+            if (Array.isArray(updated.assignments)) setAssignments(updated.assignments);
+            if (Array.isArray(updated.games)) setGames(updated.games);
+            if (typeof updated.isFinalized === 'boolean') setIsFinalized(updated.isFinalized);
+            setTimeout(() => {
+              isRemoteUpdatingRef.current = false;
+            }, 500);
+          });
+          return;
+        }
+      }
+
+      // Fallback to LocalStorage or 26 preloaded families
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed.eventName) setEventName(parsed.eventName);
+          if (Array.isArray(parsed.families) && parsed.families.length > 0) {
+            setFamilies(parsed.families);
+          } else {
+            setFamilies(OFFICIAL_EVENT_FAMILIES);
+          }
+          if (parsed.numGroups) setNumGroups(parsed.numGroups);
+          if (Array.isArray(parsed.assignments) && parsed.assignments.length > 0) {
+            setAssignments(parsed.assignments);
+          } else {
+            setAssignments(partitionFamiliesFairly(OFFICIAL_EVENT_FAMILIES, parsed.numGroups || 3, false));
+          }
+          if (Array.isArray(parsed.games)) setGames(parsed.games);
+          if (typeof parsed.isFinalized === 'boolean') setIsFinalized(parsed.isFinalized);
+        } else {
+          setFamilies(OFFICIAL_EVENT_FAMILIES);
+          setAssignments(partitionFamiliesFairly(OFFICIAL_EVENT_FAMILIES, 3, false));
+        }
+      } catch {
+        setFamilies(OFFICIAL_EVENT_FAMILIES);
+        setAssignments(partitionFamiliesFairly(OFFICIAL_EVENT_FAMILIES, 3, false));
+      }
+    }
+
+    initData();
+
+    return () => {
+      if (unsubscribe) unsubscribe();
+    };
+  }, []);
+
+  // Sync to LocalStorage & push to Supabase Cloud on changes
+  useEffect(() => {
+    if (families.length === 0) return;
+
+    const payload: SimpleEventData = {
+      eventName,
+      families,
+      numGroups,
+      assignments,
+      games,
+      isFinalized,
+    };
+
     try {
-      localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({
-          eventName,
-          families,
-          numGroups,
-          assignments,
-          games,
-          isFinalized,
-        })
-      );
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
       // ignore
     }
-  }, [eventName, families, numGroups, assignments, games, isFinalized]);
+
+    // Push to Supabase if connected and not an incoming remote update
+    if (isCloudConnected && !isRemoteUpdatingRef.current) {
+      setSyncStatus('syncing');
+      const timer = setTimeout(async () => {
+        const ok = await pushEventToSupabase(payload);
+        setSyncStatus(ok ? 'saved' : 'error');
+      }, 300);
+      return () => clearTimeout(timer);
+    }
+  }, [eventName, families, numGroups, assignments, games, isFinalized, isCloudConnected]);
+
+  // Save Supabase connection details from modal
+  const handleSaveSupabaseConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!dbUrl.trim() || !dbKey.trim()) return;
+
+    saveSupabaseConfig({ url: dbUrl.trim(), anonKey: dbKey.trim() });
+    setIsCloudConnected(true);
+    setShowDbModal(false);
+    setSyncStatus('syncing');
+
+    // Push current local state to newly connected database
+    const ok = await pushEventToSupabase({
+      eventName,
+      families,
+      numGroups,
+      assignments,
+      games,
+      isFinalized,
+    });
+    setSyncStatus(ok ? 'saved' : 'error');
+  };
 
   // Divide or rebalance groups
   const handleDivideFairly = (fams = families, groups = numGroups, isRebalance = false) => {
@@ -271,7 +374,7 @@ export function App() {
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 px-4 py-3 backdrop-blur-sm sm:px-6 dark:border-slate-800 dark:bg-slate-900/95">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <input
                 type="text"
                 value={eventName}
@@ -291,6 +394,30 @@ export function App() {
           </div>
 
           <div className="flex items-center gap-2">
+            {/* Supabase Cloud Sync Status Button */}
+            <button
+              type="button"
+              onClick={() => setShowDbModal(true)}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-bold transition shadow-xs ${
+                isCloudConnected
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                  : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+              }`}
+              title={isCloudConnected ? 'Connected to Supabase Database' : 'Connect Supabase Database'}
+            >
+              {isCloudConnected ? (
+                <>
+                  <Cloud className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span className="hidden sm:inline">Cloud Sync: Live</span>
+                </>
+              ) : (
+                <>
+                  <Database className="h-3.5 w-3.5 text-slate-500" />
+                  <span className="hidden sm:inline">Connect Database</span>
+                </>
+              )}
+            </button>
+
             {isFinalized ? (
               <button
                 type="button"
@@ -851,6 +978,107 @@ export function App() {
           </section>
         )}
       </main>
+
+      {/* SUPABASE CLOUD DATABASE MODAL */}
+      {showDbModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-in fade-in">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-start justify-between mb-4">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400">
+                  <Database className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-slate-900 dark:text-white">
+                    Supabase Cloud Database
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Sync live across all phones, tablets, and computers
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDbModal(false)}
+                className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveSupabaseConfig} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Project URL
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={dbUrl}
+                  onChange={(e) => setDbUrl(e.target.value)}
+                  placeholder="https://xyzproject.supabase.co"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Anon / Public API Key
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={dbKey}
+                  onChange={(e) => setDbKey(e.target.value)}
+                  placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                />
+              </div>
+
+              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3 text-[11px] text-slate-600 dark:text-slate-400 space-y-1">
+                <p className="font-bold text-slate-800 dark:text-slate-200">
+                  SQL Table Setup:
+                </p>
+                <p>
+                  Create a table named <code className="bg-slate-200 dark:bg-slate-700 px-1 rounded">family_fair_events</code> in Supabase SQL editor. (See <code>supabase_schema.sql</code> in repo).
+                </p>
+              </div>
+
+              <div className="mt-5 flex justify-end gap-2">
+                {isCloudConnected && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      saveSupabaseConfig({ url: '', anonKey: '' });
+                      setIsCloudConnected(false);
+                      setDbUrl('');
+                      setDbKey('');
+                      setShowDbModal(false);
+                    }}
+                    className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100 dark:border-rose-900 dark:bg-rose-950/60 dark:text-rose-300 mr-auto"
+                  >
+                    Disconnect
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowDbModal(false)}
+                  className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 px-4 py-2 text-xs font-extrabold text-white shadow-md hover:from-emerald-700 hover:to-teal-700"
+                >
+                  <CheckCircle className="h-3.5 w-3.5" />
+                  Save & Connect
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* FINAL LIST CONFIRMATION MODAL */}
       {showConfirmModal && (
